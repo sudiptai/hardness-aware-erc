@@ -833,6 +833,71 @@ for corpus in CFG['corpora']:
     t6.append(row)
 t6 = pd.DataFrame(t6).round(3); t6.to_csv(f'{RESULTS}/table_VI.csv', index=False); t6.T""")
 
+md("""## 8a. Attribution experiments (rev. 5, moved ahead of cross-corpus so they run first after Table VI) — is the IEMOCAP context gain discourse or speaker adaptation?
+Reviewer concern: the +8.4 W-F1 gain appears only with audio, on an unseen-speaker test session, and MELD (seen speakers) shows none — consistent with the window supplying *more audio of the same speaker* (speaker normalisation) rather than discourse. These runs separate the two. All use the fixed-window head, IEMOCAP Ses01-04/Ses05, 5 seeds, cached embeddings; each is ~10 min on an L4. Results go to `results/ATTR_*_<corpus>.csv` and `results/attribution_summary.csv`.
+
+| run | what changes | reading |
+| --- | --- | --- |
+| text_k0 / text_k8 | acoustic branch zeroed | does context help text alone? |
+| audio_k0 / audio_k8 | text branch zeroed | does context help audio alone? |
+| sameSpk_k8 | only same-speaker slots visible | adaptation channel |
+| otherSpk_k8 | only other-speaker slots visible | discourse channel |
+| shufSame_k8 | context replaced by random utterances of the SAME speaker (any dialogue) | if this recovers the gain, it is speaker adaptation |
+| shufRand_k8 | context replaced by random utterances of random speakers | pure noise control |
+| spknorm_k0 / spknorm_k8 | per-speaker mean subtracted from every embedding (unsupervised, no labels) | does normalisation at k=0 reach the k=8 score? |""")
+
+code("""import contextlib
+@contextlib.contextmanager
+def window_mode(mode):
+    global WINDOW_MODE; prev = WINDOW_MODE; WINDOW_MODE = mode
+    try: yield
+    finally: WINDOW_MODE = prev
+
+def speaker_normalised(A, T_):
+    \"\"\"Subtract each speaker's mean embedding (all of that speaker's utterances, any split). Unsupervised: uses speaker identity, never labels.\"\"\"
+    A2, T2 = A.copy(), T_.copy()
+    for s_, rows_ in SPK_POOL.items():
+        A2[rows_] -= A[rows_].mean(0, keepdims=True); T2[rows_] -= T_[rows_].mean(0, keepdims=True)
+    return A2, T2
+
+ZERO_A, ZERO_T = np.zeros_like(A_L), np.zeros_like(T)
+ATTR = []
+def attr(name, corpus, policy, mode='normal', **kw):
+    with window_mode(mode):
+        ATTR.append(run_config(corpus, f'ATTR_{name}', policy, folds=(['fixed_Ses05'] if corpus == 'iemocap' else None), **kw))
+
+if 'iemocap' in CFG['corpora'] and HAS_AUDIO.get('iemocap'):
+    attr('text_k0',  'iemocap', 'fixed_0', audio=ZERO_A); attr('text_k8',  'iemocap', 'fixed_8', audio=ZERO_A)
+    attr('audio_k0', 'iemocap', 'fixed_0', text=ZERO_T);  attr('audio_k8', 'iemocap', 'fixed_8', text=ZERO_T)
+    attr('sameSpk_k8',  'iemocap', 'fixed_8', mode='same_spk_only')
+    attr('otherSpk_k8', 'iemocap', 'fixed_8', mode='other_spk_only')
+    attr('shufSame_k8', 'iemocap', 'fixed_8', mode='shuffle_same_spk')
+    attr('shufRand_k8', 'iemocap', 'fixed_8', mode='shuffle_random')
+    A_sn, T_sn = speaker_normalised(A_L, T)
+    attr('spknorm_k0', 'iemocap', 'fixed_0', audio=A_sn, text=T_sn); attr('spknorm_k8', 'iemocap', 'fixed_8', audio=A_sn, text=T_sn)
+    attr('spknorm_text_k0', 'iemocap', 'fixed_0', audio=ZERO_A, text=T_sn)
+if 'meld' in CFG['corpora'] and HAS_AUDIO.get('meld'):
+    A_sn, T_sn = speaker_normalised(A_L, T)
+    attr('spknorm_k0_meld', 'meld', 'fixed_0', audio=A_sn, text=T_sn); attr('shufSame_k8_meld', 'meld', 'fixed_8', mode='shuffle_same_spk')
+
+rows_ = []
+for d in ATTR + [pd.read_csv(f'{RESULTS}/{n}.csv') for n in ('T2_fixed0_iemocap', 'T2_fixed8_iemocap', 'T2_fixed0_meld', 'T2_fixed8_meld') if os.path.exists(f'{RESULTS}/{n}.csv')]:
+    if d is None: continue
+    rows_.append(dict(exp=d.exp.iloc[0], corpus=d.corpus.iloc[0], WF1=round(d.test_WF1.mean(), 2), std=round(d.test_WF1.std(), 2), MF1=round(d.test_MF1.mean(), 2)))
+summ_ = pd.DataFrame(rows_); summ_.to_csv(f'{RESULTS}/attribution_summary.csv', index=False); print(summ_.round(2).to_string(index=False))
+
+def _g(e, c='iemocap'):
+    r = summ_[(summ_.exp == e) & (summ_.corpus == c)]; return float(r.WF1.iloc[0]) if len(r) else float('nan')
+print('\\n=== READING (IEMOCAP, W-F1) ===')
+print(f\"full model:        k=0 {_g('T2_fixed0'):.1f} -> k=8 {_g('T2_fixed8'):.1f}   gain {_g('T2_fixed8')-_g('T2_fixed0'):+.1f}\")
+print(f\"text only:         k=0 {_g('ATTR_text_k0'):.1f} -> k=8 {_g('ATTR_text_k8'):.1f}   gain {_g('ATTR_text_k8')-_g('ATTR_text_k0'):+.1f}\")
+print(f\"audio only:        k=0 {_g('ATTR_audio_k0'):.1f} -> k=8 {_g('ATTR_audio_k8'):.1f}   gain {_g('ATTR_audio_k8')-_g('ATTR_audio_k0'):+.1f}\")
+print(f\"k=8 same-speaker slots only {_g('ATTR_sameSpk_k8'):.1f} | other-speaker slots only {_g('ATTR_otherSpk_k8'):.1f}\")
+print(f\"k=8 shuffled context: same speaker {_g('ATTR_shufSame_k8'):.1f} | random speakers {_g('ATTR_shufRand_k8'):.1f}\")
+print(f\"speaker-normalised: k=0 {_g('ATTR_spknorm_k0'):.1f} -> k=8 {_g('ATTR_spknorm_k8'):.1f} | text-only normalised k=0 {_g('ATTR_spknorm_text_k0'):.1f}\")
+print('\\nIf shufSame_k8 and spknorm_k0 approach the full k=8 score while otherSpk_k8 and shufRand_k8 stay near k=0, the gain is speaker adaptation (Branch B).')
+print('If otherSpk_k8 carries most of the gain and shufSame_k8 stays near k=0, the gain is discourse context (Branch A).')""")
+
 md("""## 8b. Cross-corpus transfer check → Table V (4-class common set)
 Train on one corpus, test on the other, labels mapped to {angry, happy, neutral, sad}; k = 0 and hardness-k. A transfer *check*, not a generalisation claim.""")
 code("""C4 = ['angry','happy','neutral','sad']
@@ -952,71 +1017,6 @@ if os.path.exists(p):
     print('mean WF1 %.2f +- %.2f   (k-bar used: %s)' % (d.test_WF1.mean(), d.test_WF1.std(), RUN_STATE.get('iemocap_fixed_Ses05_kbar', 'from hardness run')))
 print('\\nDONE - send this cell\\'s output.')
 """)
-
-md("""## 12. Attribution experiments (rev. 5) — is the IEMOCAP context gain discourse or speaker adaptation?
-Reviewer concern: the +8.4 W-F1 gain appears only with audio, on an unseen-speaker test session, and MELD (seen speakers) shows none — consistent with the window supplying *more audio of the same speaker* (speaker normalisation) rather than discourse. These runs separate the two. All use the fixed-window head, IEMOCAP Ses01-04/Ses05, 5 seeds, cached embeddings; each is ~10 min on an L4. Results go to `results/ATTR_*_<corpus>.csv` and `results/attribution_summary.csv`.
-
-| run | what changes | reading |
-| --- | --- | --- |
-| text_k0 / text_k8 | acoustic branch zeroed | does context help text alone? |
-| audio_k0 / audio_k8 | text branch zeroed | does context help audio alone? |
-| sameSpk_k8 | only same-speaker slots visible | adaptation channel |
-| otherSpk_k8 | only other-speaker slots visible | discourse channel |
-| shufSame_k8 | context replaced by random utterances of the SAME speaker (any dialogue) | if this recovers the gain, it is speaker adaptation |
-| shufRand_k8 | context replaced by random utterances of random speakers | pure noise control |
-| spknorm_k0 / spknorm_k8 | per-speaker mean subtracted from every embedding (unsupervised, no labels) | does normalisation at k=0 reach the k=8 score? |""")
-
-code("""import contextlib
-@contextlib.contextmanager
-def window_mode(mode):
-    global WINDOW_MODE; prev = WINDOW_MODE; WINDOW_MODE = mode
-    try: yield
-    finally: WINDOW_MODE = prev
-
-def speaker_normalised(A, T_):
-    \"\"\"Subtract each speaker's mean embedding (all of that speaker's utterances, any split). Unsupervised: uses speaker identity, never labels.\"\"\"
-    A2, T2 = A.copy(), T_.copy()
-    for s_, rows_ in SPK_POOL.items():
-        A2[rows_] -= A[rows_].mean(0, keepdims=True); T2[rows_] -= T_[rows_].mean(0, keepdims=True)
-    return A2, T2
-
-ZERO_A, ZERO_T = np.zeros_like(A_L), np.zeros_like(T)
-ATTR = []
-def attr(name, corpus, policy, mode='normal', **kw):
-    with window_mode(mode):
-        ATTR.append(run_config(corpus, f'ATTR_{name}', policy, folds=(['fixed_Ses05'] if corpus == 'iemocap' else None), **kw))
-
-if 'iemocap' in CFG['corpora'] and HAS_AUDIO.get('iemocap'):
-    attr('text_k0',  'iemocap', 'fixed_0', audio=ZERO_A); attr('text_k8',  'iemocap', 'fixed_8', audio=ZERO_A)
-    attr('audio_k0', 'iemocap', 'fixed_0', text=ZERO_T);  attr('audio_k8', 'iemocap', 'fixed_8', text=ZERO_T)
-    attr('sameSpk_k8',  'iemocap', 'fixed_8', mode='same_spk_only')
-    attr('otherSpk_k8', 'iemocap', 'fixed_8', mode='other_spk_only')
-    attr('shufSame_k8', 'iemocap', 'fixed_8', mode='shuffle_same_spk')
-    attr('shufRand_k8', 'iemocap', 'fixed_8', mode='shuffle_random')
-    A_sn, T_sn = speaker_normalised(A_L, T)
-    attr('spknorm_k0', 'iemocap', 'fixed_0', audio=A_sn, text=T_sn); attr('spknorm_k8', 'iemocap', 'fixed_8', audio=A_sn, text=T_sn)
-    attr('spknorm_text_k0', 'iemocap', 'fixed_0', audio=ZERO_A, text=T_sn)
-if 'meld' in CFG['corpora'] and HAS_AUDIO.get('meld'):
-    A_sn, T_sn = speaker_normalised(A_L, T)
-    attr('spknorm_k0_meld', 'meld', 'fixed_0', audio=A_sn, text=T_sn); attr('shufSame_k8_meld', 'meld', 'fixed_8', mode='shuffle_same_spk')
-
-rows_ = []
-for d in ATTR + [pd.read_csv(f'{RESULTS}/{n}.csv') for n in ('T2_fixed0_iemocap', 'T2_fixed8_iemocap', 'T2_fixed0_meld', 'T2_fixed8_meld') if os.path.exists(f'{RESULTS}/{n}.csv')]:
-    if d is None: continue
-    rows_.append(dict(exp=d.exp.iloc[0], corpus=d.corpus.iloc[0], WF1=round(d.test_WF1.mean(), 2), std=round(d.test_WF1.std(), 2), MF1=round(d.test_MF1.mean(), 2)))
-summ_ = pd.DataFrame(rows_); summ_.to_csv(f'{RESULTS}/attribution_summary.csv', index=False); print(md_table(summ_))
-
-def _g(e, c='iemocap'):
-    r = summ_[(summ_.exp == e) & (summ_.corpus == c)]; return float(r.WF1.iloc[0]) if len(r) else float('nan')
-print('\\n=== READING (IEMOCAP, W-F1) ===')
-print(f\"full model:        k=0 {_g('T2_fixed0'):.1f} -> k=8 {_g('T2_fixed8'):.1f}   gain {_g('T2_fixed8')-_g('T2_fixed0'):+.1f}\")
-print(f\"text only:         k=0 {_g('ATTR_text_k0'):.1f} -> k=8 {_g('ATTR_text_k8'):.1f}   gain {_g('ATTR_text_k8')-_g('ATTR_text_k0'):+.1f}\")
-print(f\"audio only:        k=0 {_g('ATTR_audio_k0'):.1f} -> k=8 {_g('ATTR_audio_k8'):.1f}   gain {_g('ATTR_audio_k8')-_g('ATTR_audio_k0'):+.1f}\")
-print(f\"k=8 same-speaker slots only {_g('ATTR_sameSpk_k8'):.1f} | other-speaker slots only {_g('ATTR_otherSpk_k8'):.1f}\")
-print(f\"k=8 shuffled context: same speaker {_g('ATTR_shufSame_k8'):.1f} | random speakers {_g('ATTR_shufRand_k8'):.1f}\")
-print(f\"speaker-normalised: k=0 {_g('ATTR_spknorm_k0'):.1f} -> k=8 {_g('ATTR_spknorm_k8'):.1f} | text-only normalised k=0 {_g('ATTR_spknorm_text_k0'):.1f}\")
-print('\\nIf shufSame_k8 and spknorm_k0 approach the full k=8 score while otherSpk_k8 and shufRand_k8 stay near k=0, the gain is speaker adaptation (Branch B).')
-print('If otherSpk_k8 carries most of the gain and shufSame_k8 stays near k=0, the gain is discourse context (Branch A).')""")
 
 nb['cells'] = cells
 nb.metadata = {"kernelspec": {"name": "python3", "display_name": "Python 3"}, "accelerator": "GPU", "colab": {"provenance": [], "gpuType": "A100"}}
