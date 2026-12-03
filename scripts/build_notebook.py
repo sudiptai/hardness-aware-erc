@@ -19,7 +19,7 @@ Order: `1 Setup → 2 Data → 3 Embeddings → 4 Hardness → 5 Model → 6 Ora
 """)
 
 md("## 1. Setup")
-code("""!pip -q install transformers==4.44.2 torchaudio soundfile scikit-learn pandas scipy tqdm
+code("""!pip -q install soundfile scikit-learn pandas scipy tqdm psutil      # transformers / torchaudio: use the Colab-preinstalled versions
 !apt-get -qq install -y ffmpeg > /dev/null
 import os, re, json, time, glob, math, random, subprocess, itertools, collections, shutil
 import numpy as np, pandas as pd, torch, torch.nn as nn, torch.nn.functional as F
@@ -29,7 +29,12 @@ from scipy import stats
 from sklearn.neighbors import NearestNeighbors
 from sklearn.decomposition import PCA
 from sklearn.metrics import f1_score, accuracy_score, balanced_accuracy_score, confusion_matrix
+import psutil
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'; print(DEVICE, torch.__version__)
+def ram(tag=''):
+    v = psutil.virtual_memory(); print(f'[RAM] {tag} used {v.used/1e9:.1f} GB / total {v.total/1e9:.1f} GB (free {v.available/1e9:.1f} GB)')
+if DEVICE == 'cpu': print('\n' + '!'*70 + '\n!! NO GPU: Runtime -> Change runtime type -> GPU, then Run all again. Training on CPU takes hours per run.\n' + '!'*70)
+ram('after imports')
 def seed_all(s): random.seed(s); np.random.seed(s); torch.manual_seed(s); torch.cuda.manual_seed_all(s)
 seed_all(0)""")
 
@@ -397,10 +402,11 @@ def embed_text(df, model_name, bs=64):
         out[i:i+bs] = ((h*mk).sum(1)/mk.sum(1)).cpu().numpy()
     del m; torch.cuda.empty_cache(); return out
 
-def cached(name, fn):
+def cached(name, fn, mmap=False):
+    \"\"\"mmap=True: the .npy stays on disk and is read through once by assemble() -> the only RAM copy is the assembled array.\"\"\"
     p = f'{CACHE}/{name}.npy'
-    if os.path.exists(p): return np.load(p)
-    a = fn(); np.save(p, a); return a
+    if os.path.exists(p): return np.load(p, mmap_mode='r' if mmap else None)
+    a = fn(); np.save(p, a); return np.load(p, mmap_mode='r') if mmap else a
 
 tag = lambda m: m.split('/')[-1]
 def assemble(parts, shape_tail):
@@ -415,13 +421,13 @@ def audio_for(c, model_name):
     if have >= 0.8:                       # a handful of MELD clips are corrupt in the official release; they get a zero acoustic vector
         miss = int((sub['wav'] == '').sum())
         if miss: print(f'{c}: {miss} utterance(s) without audio ({100*(1-have):.2f}%) -> zero acoustic vector for those rows')
-        return cached(f'audio_{tag(model_name)}_{c}', lambda: embed_audio_layers(sub, model_name))
+        return cached(f'audio_{tag(model_name)}_{c}', lambda: embed_audio_layers(sub, model_name), mmap=True)
     print(f'{c}: audio present for only {100*have:.1f}% of utterances -> zero acoustic branch (text-only)'); return None
 
 _parts = {c: audio_for(c, CFG['audio_model']) for c in CFG['corpora']}
 _ref = next((v for v in _parts.values() if v is not None), None)
 A_L = assemble(_parts, _ref.shape[1:] if _ref is not None else (1, 8))
-HAS_AUDIO = {c: _parts[c] is not None for c in CFG['corpora']}
+HAS_AUDIO = {c: _parts[c] is not None for c in CFG['corpora']}; del _parts, _ref      # the memory-mapped per-corpus caches are no longer needed
 print('=' * 70); print('AUDIO AVAILABLE PER CORPUS:', HAS_AUDIO)
 for c, ok in HAS_AUDIO.items():
     if not ok and c != 'emorynlp': print(f'  !! {c}: running TEXT-ONLY. Expected files not found under {DATA} (MELD: MELD.Raw.tar.gz or a folder containing train_splits/*.mp4; IEMOCAP: .../SessionN/sentences/wav)')
@@ -429,7 +435,7 @@ print('=' * 70)
 _tp = {c: cached(f'text_{tag(CFG[\"text_model\"])}_{c}', lambda c=c: embed_text(meta[meta.corpus==c], CFG['text_model'])) for c in CFG['corpora']}
 T = assemble(_tp, (next(iter(_tp.values())).shape[1],))
 for c in CFG['corpora']: assert (meta.corpus == c).sum() == len(_tp[c]), f'{c}: cache size mismatch -> delete cache/text_*_{c}.npy and re-run'
-print('audio layers', A_L.shape, '| text', T.shape)""")
+print('audio layers', A_L.shape, '| text', T.shape); ram('features loaded (this is the ONLY full-size copy kept for the whole session)')""")
 
 md("""## 4. Hardness h(t) — target-label-free neighbourhood entropy (§III-B)
 Computed **per fold**: neighbours come only from that fold's training set. For a training utterance, its own dialogue (and on IEMOCAP its own speaker) is excluded so train-h and test-h are the same quantity. Returns h ∈ [0,1].""")
@@ -516,6 +522,15 @@ code("""class HardnessERC(nn.Module):
 
 code("""POS_IN_DIA = meta.groupby('dialogue_id').cumcount().values; DIA = meta['dialogue_id'].values; SPK = meta['speaker'].astype(str).values
 CORP = meta['corpus'].values; WINDOW_MODE = 'normal'
+SPK_ID = pd.factorize(SPK)[0].astype(np.int64)                                     # integer speaker id per utterance (for per-batch speaker normalisation)
+FEAT_OPTS = dict(zero_audio=False, zero_text=False, spk_norm=None)                 # Section 8a controls, applied to each BATCH on the GPU (no copies of the feature arrays)
+_SHARED = {}
+def shared(x):
+    \"\"\"torch view of a numpy array, no copy; the same view is reused by every DataLoader of the session.\"\"\"
+    if torch.is_tensor(x): return x
+    key = id(x)
+    if key not in _SHARED: _SHARED[key] = torch.from_numpy(np.ascontiguousarray(x))
+    return _SHARED[key]
 SPK_POOL = {s_: np.where(SPK == s_)[0] for s_ in np.unique(SPK)}; CORPUS_POOL = {c_: np.where(CORP == c_)[0] for c_ in np.unique(CORP)}
 def windows_for(rows, k):
     \"\"\"indices (len(rows), k+1) of context utterances within the same dialogue; -1 = pad.\"\"\"
@@ -545,29 +560,81 @@ class DS(torch.utils.data.Dataset):
                 pool = pool[pool != i]; idx = idx.copy(); idx[ctx_j] = rng_.choice(pool, size=self.kmax, replace=len(pool) < self.kmax)
         S = (SPK[idx] == SPK[i]).astype(np.float32)
         ks = -1 if self.ks is None else int(self.ks[i])
-        return self.A[idx], self.T[idx], self.h[idx], torch.tensor(M), int(self.y[i]), float(self.h[i]), ks, torch.tensor(S)
+        return self.A[idx], self.T[idx], self.h[idx], torch.tensor(M), int(self.y[i]), float(self.h[i]), ks, torch.tensor(S), torch.tensor(SPK_ID[idx])
 
 def metrics(y, p):
     return dict(WF1=f1_score(y, p, average='weighted')*100, MF1=f1_score(y, p, average='macro')*100, UA=balanced_accuracy_score(y, p)*100)
 
+def chunked_stats(X, rows, spk_mu=None, chunk=2048):
+    \"\"\"Per-feature mean / std over X[rows] without ever materialising X[rows] (float64 accumulators of feature size only).
+    spk_mu: optional per-speaker means (n_spk, *feat) subtracted from each row first (speaker-normalised statistics).\"\"\"
+    n = len(rows); s = q = None
+    for a in range(0, n, chunk):
+        r = rows[a:a+chunk]; x = np.asarray(X[r], np.float64)
+        if spk_mu is not None: x = x - spk_mu[SPK_ID[r]]
+        s = x.sum(0) if s is None else s + x.sum(0); q = (x * x).sum(0) if q is None else q + (x * x).sum(0)
+    mu = s / n; sd = np.sqrt(np.maximum(q / n - mu * mu, 0)) + 1e-6
+    return mu.astype(np.float32), sd.astype(np.float32)
+
+_SPK_MEANS = {}
+def speaker_means(corpus):
+    \"\"\"Per-speaker mean embedding (all of that speaker's utterances, any split). Unsupervised: uses speaker identity, never labels.
+    Returned as (n_speakers, L, Da) and (n_speakers, Dt) tables (a few MB) that are subtracted per batch on the GPU.\"\"\"
+    if corpus in _SPK_MEANS: return _SPK_MEANS[corpus]
+    n_spk = int(SPK_ID.max()) + 1; ma = np.zeros((n_spk, *A_L.shape[1:]), np.float32); mt = np.zeros((n_spk, T.shape[1]), np.float32)
+    for s_ in np.unique(SPK_ID[CORP == corpus]):
+        rows_ = np.where(SPK_ID == s_)[0]; ma[s_] = A_L[rows_].mean(0); mt[s_] = T[rows_].mean(0)
+    _SPK_MEANS[corpus] = (ma, mt); return ma, mt
+
+class BatchNorm:
+    \"\"\"Training-fold z-scoring (+ optional speaker-mean subtraction / modality zeroing) applied to ONE BATCH at a time on the GPU.
+    Replaces the old full-array copies: identical arithmetic, ~12 GB less peak RAM.\"\"\"
+    def __init__(self, mu_a, sd_a, mu_t, sd_t, sm_a, sm_t, zero_a, zero_t):
+        t = lambda x: None if x is None else torch.tensor(x, device=DEVICE)
+        self.mu_a, self.sd_a, self.mu_t, self.sd_t, self.sm_a, self.sm_t = map(t, (mu_a, sd_a, mu_t, sd_t, sm_a, sm_t)); self.zero_a, self.zero_t = zero_a, zero_t
+        self.np = dict(mu_a=mu_a, sd_a=sd_a, mu_t=mu_t, sd_t=sd_t, sm_a=sm_a, sm_t=sm_t)
+    def audio(self, Aw, sid):                      # Aw (B, slots, L, Da); sid (B, slots)
+        if self.sm_a is not None: Aw = Aw - self.sm_a[sid]
+        Aw = (Aw - self.mu_a) / self.sd_a
+        return torch.zeros_like(Aw) if self.zero_a else Aw
+    def text(self, Tw, sid):
+        if self.sm_t is not None: Tw = Tw - self.sm_t[sid]
+        Tw = (Tw - self.mu_t) / self.sd_t
+        return torch.zeros_like(Tw) if self.zero_t else Tw
+    def np_audio_mean(self, A_t, rows, chunk=2048):   # layer-averaged normalised audio for the PCA initialisation (chunked, numpy)
+        out = np.zeros((len(rows), A_t.shape[-1]), np.float32); n = self.np
+        for a in range(0, len(rows), chunk):
+            r = rows[a:a+chunk]; x = np.asarray(A_t[r], np.float32)
+            if n['sm_a'] is not None: x = x - n['sm_a'][SPK_ID[r]]
+            out[a:a+len(r)] = 0.0 if self.zero_a else ((x - n['mu_a']) / n['sd_a']).mean(1)
+        return out
+    def np_text(self, T_t, rows):
+        x = np.asarray(T_t[rows], np.float32); n = self.np
+        if n['sm_t'] is not None: x = x - n['sm_t'][SPK_ID[rows]]
+        return np.zeros_like(x) if self.zero_t else (x - n['mu_t']) / n['sd_t']
+
 def train_eval(corpus, tr, dv, te, kvec_fn, A_t, T_t, h_t, y, seed, gate='film', head='mlp', lam=0.5, kstar=None, epochs=None, return_probs=False, ctx='attn'):
     \"\"\"kvec_fn(rows) -> per-utterance context length. Returns dev/test metrics (+ probs, k-logits, oracle-class preds).\"\"\"
-    seed_all(seed); epochs = epochs or CFG['epochs']; n_cls = len(LABELS[corpus])
-    # z-score every feature dimension with TRAINING-FOLD statistics (paper §III-A); frozen encoders have outlier dims that otherwise swamp the projection
-    A_t = ((A_t - A_t[tr].mean(0, keepdims=True)) / (A_t[tr].std(0, keepdims=True) + 1e-6)).astype(np.float32)
-    T_t = ((T_t - T_t[tr].mean(0, keepdims=True)) / (T_t[tr].std(0, keepdims=True) + 1e-6)).astype(np.float32)
-    Ztr = np.concatenate([A_t[tr].mean(1), T_t[tr]], 1); pca = PCA(CFG['H'], random_state=0).fit(Ztr)
+    seed_all(seed); epochs = epochs or CFG['epochs']; n_cls = len(LABELS[corpus]); opts = dict(FEAT_OPTS)
+    # z-score every feature dimension with TRAINING-FOLD statistics (paper §III-A); frozen encoders have outlier dims that otherwise swamp the projection.
+    # MEMORY: the statistics are computed in chunks and the normalisation is applied to each batch on the GPU -> the 3 GB acoustic array is never copied.
+    sm_a, sm_t = speaker_means(opts['spk_norm']) if opts['spk_norm'] else (None, None)
+    mu_a, sd_a = chunked_stats(A_t, tr, sm_a); mu_t, sd_t = chunked_stats(T_t, tr, sm_t)
+    norm = BatchNorm(mu_a, sd_a, mu_t, sd_t, sm_a, sm_t, opts['zero_audio'], opts['zero_text'])
+    Ztr = np.concatenate([norm.np_audio_mean(A_t, tr), norm.np_text(T_t, tr)], 1); pca = PCA(CFG['H'], random_state=0).fit(Ztr); del Ztr
     model = HardnessERC(A_t.shape[1], A_t.shape[2], T_t.shape[1], CFG['H'], n_cls, gate=gate, head=head, pca_init=pca.components_.T, ctx=ctx).to(DEVICE)
+    A_sh, T_sh = shared(A_t), shared(T_t)
     if gate == 'random':                                   # matched-marginal random gate
         rng = np.random.RandomState(seed); h_t = h_t.copy(); h_t[tr] = rng.permutation(h_t[tr]); h_t[dv] = rng.permutation(h_t[dv]); h_t[te] = rng.permutation(h_t[te])
     kv_of = lambda rows: None if kvec_fn == 'mixed' else kvec_fn(rows)          # 'mixed' = window-agnostic training (uniform random k per access)
-    mk = lambda rows, sh, kv=None: torch.utils.data.DataLoader(DS(rows, kv, torch.tensor(A_t), torch.tensor(T_t), torch.tensor(h_t), y, kstar), batch_size=CFG['batch'], shuffle=sh)
+    mk = lambda rows, sh, kv=None: torch.utils.data.DataLoader(DS(rows, kv, A_sh, T_sh, torch.tensor(h_t), y, kstar), batch_size=CFG['batch'], shuffle=sh)
     dl = {'tr': mk(tr, True, kv_of(tr)), 'dv': mk(dv, False, kv_of(dv)), 'te': mk(te, False, kv_of(te))}
     opt = torch.optim.AdamW(model.parameters(), lr=CFG['lr'], weight_decay=CFG['wd'])
     def run(split, train=False, loader=None):
         model.train(train); ys, ps, probs, klogs = [], [], [], []
-        for Aw, Tw, hw, M, yb, hb, ks, S in (loader if loader is not None else dl[split]):
-            Aw, Tw, hw, M, yb, hb, ks, S = [t.to(DEVICE) for t in (Aw, Tw, hw, M, yb, hb, ks, S)]
+        for Aw, Tw, hw, M, yb, hb, ks, S, sid in (loader if loader is not None else dl[split]):
+            Aw, Tw, hw, M, yb, hb, ks, S, sid = [t.to(DEVICE) for t in (Aw, Tw, hw, M, yb, hb, ks, S, sid)]
+            Aw, Tw = norm.audio(Aw, sid), norm.text(Tw, sid)
             with torch.set_grad_enabled(train):
                 out, klog = model(Aw, Tw, hw, M, S)
                 loss = (F.cross_entropy(out, yb, reduction='none') * (1 + lam * hb)).mean()
@@ -587,18 +654,19 @@ def train_eval(corpus, tr, dv, te, kvec_fn, A_t, T_t, h_t, y, seed, gate='film',
             kv = None if kvec_fn == 'mixed' else np.full(len(rows), 8) if kvec_fn is None else kvec_fn(rows)
             _, _, pr, kl = run('x', loader=mk(rows, False, kv)); ent.update(dict(zip(rows, -(pr * np.log(pr + 1e-9)).sum(1)))); klog_all.update(dict(zip(rows, kl)))
         train_eval.last_entropy = ent; train_eval.last_klog = klog_all
-        train_eval.last_model = model; train_eval.last_arrays = (A_t, T_t, h_t, y, kstar)
+        train_eval.last_model = model; train_eval.last_arrays = (A_sh, T_sh, h_t, y, kstar, norm)
         return res, yt, pt, prt, klt, model
     return res
 
 def eval_with_k(rows, kvec):
     \"\"\"Inference only: last trained model, given per-row context lengths. Returns metrics dict.\"\"\"
-    model = train_eval.last_model; A_t, T_t, h_t, y, kstar = train_eval.last_arrays
-    dl_ = torch.utils.data.DataLoader(DS(rows, kvec, torch.tensor(A_t), torch.tensor(T_t), torch.tensor(h_t), y, kstar), batch_size=CFG['batch'], shuffle=False)
+    model = train_eval.last_model; A_sh, T_sh, h_t, y, kstar, norm = train_eval.last_arrays
+    dl_ = torch.utils.data.DataLoader(DS(rows, kvec, A_sh, T_sh, torch.tensor(h_t), y, kstar), batch_size=CFG['batch'], shuffle=False)
     model.eval(); ys, ps = [], []
     with torch.no_grad():
-        for Aw, Tw, hw, M, yb, hb, ks, S in dl_:
-            out, _ = model(*[t.to(DEVICE) for t in (Aw, Tw, hw, M, S)]); ys += yb.tolist(); ps += out.argmax(1).tolist()
+        for Aw, Tw, hw, M, yb, hb, ks, S, sid in dl_:
+            Aw, Tw, hw, M, S, sid = [t.to(DEVICE) for t in (Aw, Tw, hw, M, S, sid)]
+            out, _ = model(norm.audio(Aw, sid), norm.text(Tw, sid), hw, M, S); ys += yb.tolist(); ps += out.argmax(1).tolist()
     return metrics(np.array(ys), np.array(ps))
 
 def k_from_klog(klog, tau):
@@ -853,32 +921,29 @@ def window_mode(mode):
     try: yield
     finally: WINDOW_MODE = prev
 
-def speaker_normalised(A, T_):
-    \"\"\"Subtract each speaker's mean embedding (all of that speaker's utterances, any split). Unsupervised: uses speaker identity, never labels.\"\"\"
-    A2, T2 = A.copy(), T_.copy()
-    for s_, rows_ in SPK_POOL.items():
-        A2[rows_] -= A[rows_].mean(0, keepdims=True); T2[rows_] -= T_[rows_].mean(0, keepdims=True)
-    return A2, T2
+@contextlib.contextmanager
+def feats(**kw):
+    \"\"\"Modality zeroing / speaker normalisation as per-batch GPU options (FEAT_OPTS) instead of 3 GB array copies.\"\"\"
+    prev = dict(FEAT_OPTS); FEAT_OPTS.update(kw)
+    try: yield
+    finally: FEAT_OPTS.clear(); FEAT_OPTS.update(prev)
 
-ZERO_A, ZERO_T = np.zeros_like(A_L), np.zeros_like(T)
 ATTR = []
-def attr(name, corpus, policy, mode='normal', **kw):
-    with window_mode(mode):
-        ATTR.append(run_config(corpus, f'ATTR_{name}', policy, folds=(['fixed_Ses05'] if corpus == 'iemocap' else None), **kw))
+def attr(name, corpus, policy, mode='normal', **opts):
+    with window_mode(mode), feats(**opts):
+        ATTR.append(run_config(corpus, f'ATTR_{name}', policy, folds=(['fixed_Ses05'] if corpus == 'iemocap' else None))); ram(name)
 
 if 'iemocap' in CFG['corpora'] and HAS_AUDIO.get('iemocap'):
-    attr('text_k0',  'iemocap', 'fixed_0', audio=ZERO_A); attr('text_k8',  'iemocap', 'fixed_8', audio=ZERO_A)
-    attr('audio_k0', 'iemocap', 'fixed_0', text=ZERO_T);  attr('audio_k8', 'iemocap', 'fixed_8', text=ZERO_T)
+    attr('text_k0',  'iemocap', 'fixed_0', zero_audio=True); attr('text_k8',  'iemocap', 'fixed_8', zero_audio=True)
+    attr('audio_k0', 'iemocap', 'fixed_0', zero_text=True);  attr('audio_k8', 'iemocap', 'fixed_8', zero_text=True)
     attr('sameSpk_k8',  'iemocap', 'fixed_8', mode='same_spk_only')
     attr('otherSpk_k8', 'iemocap', 'fixed_8', mode='other_spk_only')
     attr('shufSame_k8', 'iemocap', 'fixed_8', mode='shuffle_same_spk')
     attr('shufRand_k8', 'iemocap', 'fixed_8', mode='shuffle_random')
-    A_sn, T_sn = speaker_normalised(A_L, T)
-    attr('spknorm_k0', 'iemocap', 'fixed_0', audio=A_sn, text=T_sn); attr('spknorm_k8', 'iemocap', 'fixed_8', audio=A_sn, text=T_sn)
-    attr('spknorm_text_k0', 'iemocap', 'fixed_0', audio=ZERO_A, text=T_sn)
+    attr('spknorm_k0', 'iemocap', 'fixed_0', spk_norm='iemocap'); attr('spknorm_k8', 'iemocap', 'fixed_8', spk_norm='iemocap')
+    attr('spknorm_text_k0', 'iemocap', 'fixed_0', zero_audio=True, spk_norm='iemocap')
 if 'meld' in CFG['corpora'] and HAS_AUDIO.get('meld'):
-    A_sn, T_sn = speaker_normalised(A_L, T)
-    attr('spknorm_k0_meld', 'meld', 'fixed_0', audio=A_sn, text=T_sn); attr('shufSame_k8_meld', 'meld', 'fixed_8', mode='shuffle_same_spk')
+    attr('spknorm_k0_meld', 'meld', 'fixed_0', spk_norm='meld'); attr('shufSame_k8_meld', 'meld', 'fixed_8', mode='shuffle_same_spk')
 
 rows_ = []
 for d in ATTR + [pd.read_csv(f'{RESULTS}/{n}.csv') for n in ('T2_fixed0_iemocap', 'T2_fixed8_iemocap', 'T2_fixed0_meld', 'T2_fixed8_meld') if os.path.exists(f'{RESULTS}/{n}.csv')]:
@@ -926,7 +991,7 @@ for corpus in CFG['corpora']:
     ALL.append(run_config(corpus, 'T7_minilm', 'hardness', text=T_slm, folds=['fixed_Ses05'] if corpus=='iemocap' else None))
 if any(HAS_AUDIO.values()):
     _p2 = {c: audio_for(c, 'facebook/wav2vec2-base') for c in CFG['corpora']}; _r2 = next(v for v in _p2.values() if v is not None)
-    A_w2v = assemble(_p2, _r2.shape[1:])
+    A_w2v = assemble(_p2, _r2.shape[1:]); del _p2, _r2
     for corpus in [c for c in CFG['corpora'] if HAS_AUDIO[c]]:
         ALL.append(run_config(corpus, 'T4_wav2vec2', 'hardness', audio=A_w2v, folds=['fixed_Ses05'] if corpus=='iemocap' else None))
 else: print('no audio in any corpus yet -> acoustic ablation skipped')
