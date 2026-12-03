@@ -33,7 +33,7 @@ import psutil
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'; print(DEVICE, torch.__version__)
 def ram(tag=''):
     v = psutil.virtual_memory(); print(f'[RAM] {tag} used {v.used/1e9:.1f} GB / total {v.total/1e9:.1f} GB (free {v.available/1e9:.1f} GB)')
-if DEVICE == 'cpu': print('\n' + '!'*70 + '\n!! NO GPU: Runtime -> Change runtime type -> GPU, then Run all again. Training on CPU takes hours per run.\n' + '!'*70)
+if DEVICE == 'cpu': print('\\n' + '!'*70 + '\\n!! NO GPU: Runtime -> Change runtime type -> GPU, then Run all again. Training on CPU takes hours per run.\\n' + '!'*70)
 ram('after imports')
 def seed_all(s): random.seed(s); np.random.seed(s); torch.manual_seed(s); torch.cuda.manual_seed_all(s)
 seed_all(0)""")
