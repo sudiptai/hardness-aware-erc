@@ -557,7 +557,9 @@ class DS(torch.utils.data.Dataset):
             elif WINDOW_MODE == 'other_spk_only': M[ctx_j[same]] = 0
             elif WINDOW_MODE in ('shuffle_same_spk', 'shuffle_random'):
                 rng_ = np.random.RandomState(int(i)); pool = SPK_POOL[SPK[i]] if WINDOW_MODE == 'shuffle_same_spk' else CORPUS_POOL[CORP[i]]
-                pool = pool[pool != i]; idx = idx.copy(); idx[ctx_j] = rng_.choice(pool, size=self.kmax, replace=len(pool) < self.kmax)
+                pool = pool[pool != i]; idx = idx.copy()
+                if len(pool) == 0: M[ctx_j] = 0                               # speaker with a single utterance (MELD minor characters): no same-speaker material exists -> no context (k=0) for this row
+                else: idx[ctx_j] = rng_.choice(pool, size=self.kmax, replace=len(pool) < self.kmax)
         S = (SPK[idx] == SPK[i]).astype(np.float32)
         ks = -1 if self.ks is None else int(self.ks[i])
         return self.A[idx], self.T[idx], self.h[idx], torch.tensor(M), int(self.y[i]), float(self.h[i]), ks, torch.tensor(S), torch.tensor(SPK_ID[idx])
