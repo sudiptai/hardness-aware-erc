@@ -1,27 +1,30 @@
 # When Does Conversational Context Help Emotion Recognition?
 
-**A hardness-stratified study of adaptive context in multimodal ERC with a pre-specified decision rule.**
-Sudipta Bhattacharya — Institute of Engineering and Management, Kolkata. Submitted to *IEEE Transactions on Affective Computing* (Nov 2026).
+**A hardness-stratified study of adaptive context in multimodal ERC.**
+Sudipta Bhattacharya (IEM Kolkata), Ayan Kumar Panja (IEM Kolkata), Nabanita Das (MSIT Kolkata), Sandipan Sahu (Amity University Kolkata), Samarjeet Borah (SMIT, Sikkim Manipal University). Manuscript prepared for *IEEE Transactions on Affective Computing* (rev. 5d, Dec 2026).
 
 This repository holds everything needed to reproduce every number in the paper: the Colab notebook, the per-seed result files it wrote, the summary tables, the superseded runs that the paper's decision rule refers to, and the manuscript source.
 
 ## What the paper finds
 
 * A label-free **instance-hardness score** `h(t)` (normalised label entropy of the K nearest training-fold neighbours in frozen WavLM-Large + RoBERTa-base embedding space; own utterance, dialogue and speaker excluded) stratifies ERC evaluation without reading any test label.
-* **Context is worth +8.4 W-F1 on IEMOCAP and nothing on MELD**, and on IEMOCAP the gain rises with hardness: +4.8 in the easiest quartile, +11.2 in the hardest.
-* A learned **per-utterance context-length policy does not beat a fixed 8-turn window** (65.5 vs 67.2) and is **indistinguishable from random assignment at the same mean context** (65.5 ± 1.7 vs 64.8 ± 2.1). An oracle of sufficient context explains why: ~40 % of utterances need no context, ~40 % are not resolved by any.
+* **Context is worth +8.4 W-F1 on IEMOCAP and nothing measurable on MELD**, and on IEMOCAP the gain rises with hardness: +4.8 in the easiest quartile, +11.2 in the hardest (seed-level trend +1.9 per quartile, p = 0.003).
+* **Attribution controls** (Section V-E): the IEMOCAP gain is discourse, not speaker adaptation or script matching — it is largest for text alone (+13.5), vanishes when the window holds the same speaker's utterances from other dialogues (59.5 vs 58.8 at k=0), is carried more by the interlocutor's turns (64.6) than the speaker's own (62.9), is not reproduced by per-speaker embedding normalisation, and is larger in improvised (+10.2) than scripted (+5.6) dialogues.
+* A learned **per-utterance context-length policy does not beat a fixed 8-turn window** (65.5 vs 67.2) and shows **no detectable advantage over random assignment at the same mean context** (65.5 ± 1.7 vs 64.8 ± 2.1; seed-level CI [−3.4, +4.8]). An oracle of sufficient context explains why: ~40 % of utterances need no context, ~40 % are not resolved by any.
 * `h` does **not** track inter-annotator disagreement (Spearman ρ = 0.04 on IEMOCAP Session 5).
-* Both pre-specified success criteria for a method claim failed; the paper reports the study as an analysis with controlled negative results.
+* Both success criteria fixed before the multimodal runs failed; the paper reports the study as an analysis with controlled negative results.
 
 ## Layout
 
 ```
-notebook/hardness_aware_ERC_final_colab.ipynb   # the complete pipeline (rev. 4c); Run all in Colab
+notebook/hardness_aware_ERC_final_colab.ipynb   # the complete pipeline (rev. 5d, incl. Section 8a attribution controls); Run all in Colab
 scripts/build_notebook.py                        # generates the notebook (single source of truth for the code)
 scripts/posthoc_analysis.py                      # per-class F1, confusions, entropy-k k-bar (also Section 11 of the notebook)
+scripts/quartile_seed_ci.py                      # seed-level CIs and trend tests for Table V (from the pooled .npz predictions)
+scripts/scripted_vs_improvised.py                # IEMOCAP context gain split by scripted / improvised dialogues
 results/iemocap/        # per-seed CSVs, IEMOCAP, final protocol (Ses01-04 / Ses05; LOSO)
 results/emorynlp/       # per-seed CSVs, EmoryNLP (text only)
-results/summary/        # summary_tables_II_IV, paired_bootstrap_CIs, table_III_*, table_VI, kstar_by_quartile_*
+results/summary/        # summary_tables_II_IV, paired_bootstrap_CIs, table_III_*, table_VI, kstar_by_quartile_*, attribution_summary, table_V_seed_level, scripted_vs_improvised
 results/old_policy_28oct/  # IEMOCAP policy runs with the train/test window mismatch described in Sec. III-F (superseded)
 paper/                  # main.tex, references.bib, figures/, make_figures.py, cover_letter.tex, main.pdf
 ```

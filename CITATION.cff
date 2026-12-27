@@ -1,11 +1,24 @@
 cff-version: 1.2.0
 message: "If you use this code or these results, please cite the paper."
-title: "When Does Conversational Context Help Emotion Recognition? A Hardness-Stratified Study of Adaptive Context in Multimodal ERC with a Pre-Specified Decision Rule"
+title: "When Does Conversational Context Help Emotion Recognition? A Hardness-Stratified Study of Adaptive Context in Multimodal ERC"
 authors:
   - family-names: Bhattacharya
     given-names: Sudipta
-    affiliation: Institute of Engineering and Management, Kolkata
+    affiliation: Institute of Engineering and Management, Kolkata, India
     email: bhattacharya.sudipta@gmail.com
-date-released: 2026-11-02
-version: "1.0 (rev. 4c)"
+  - family-names: Panja
+    given-names: Ayan Kumar
+    affiliation: Institute of Engineering and Management, Kolkata, India
+  - family-names: Das
+    given-names: Nabanita
+    affiliation: Meghnad Saha Institute of Technology, Kolkata, India
+  - family-names: Sahu
+    given-names: Sandipan
+    affiliation: Amity University Kolkata, India
+  - family-names: Borah
+    given-names: Samarjeet
+    affiliation: Sikkim Manipal Institute of Technology, Sikkim Manipal University, India
+date-released: 2026-12-27
+version: "1.1 (rev. 5d)"
 license: MIT
+repository-code: https://github.com/sudiptai/hardness-aware-erc
