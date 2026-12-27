@@ -44,9 +44,9 @@ Seeds {11, 22, 33, 44, 55}; all hyper-parameters are in the `CFG` cell. The deci
 
 ```bibtex
 @article{bhattacharya2026context,
-  title   = {When Does Conversational Context Help Emotion Recognition? A Hardness-Stratified Study of Adaptive Context in Multimodal {ERC} with a Pre-Specified Decision Rule},
-  author  = {Bhattacharya, Sudipta},
-  journal = {submitted to IEEE Transactions on Affective Computing},
+  title   = {When Does Conversational Context Help Emotion Recognition? A Hardness-Stratified Study of Adaptive Context in Multimodal {ERC}},
+  author  = {Bhattacharya, Sudipta and Panja, Ayan Kumar and Das, Nabanita and Sahu, Sandipan and Borah, Samarjeet},
+  journal = {manuscript, IEEE Transactions on Affective Computing},
   year    = {2026}
 }
 ```
