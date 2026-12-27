@@ -1,0 +1,3 @@
+train,test,WF1_k0,WF1_k8
+meld,iemocap,45.65,49.51
+iemocap,meld,40.38,39.05

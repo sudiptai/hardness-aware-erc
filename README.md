@@ -23,13 +23,17 @@ scripts/posthoc_analysis.py                      # per-class F1, confusions, ent
 scripts/quartile_seed_ci.py                      # seed-level CIs and trend tests for Table V (from the pooled .npz predictions)
 scripts/scripted_vs_improvised.py                # IEMOCAP context gain split by scripted / improvised dialogues
 results/iemocap/        # per-seed CSVs, IEMOCAP, final protocol (Ses01-04 / Ses05; LOSO)
+results/meld/           # per-seed CSVs, MELD (speech + text), incl. the two MELD attribution runs
 results/emorynlp/       # per-seed CSVs, EmoryNLP (text only)
+results/text_only_pilot/   # 8 Oct 2026 text-only pilot on MELD and EmoryNLP (before IEMOCAP audio; the rule in Sec. IV-D followed it)
 results/summary/        # summary_tables_II_IV, paired_bootstrap_CIs, table_III_*, table_VI, kstar_by_quartile_*, attribution_summary, table_V_seed_level, scripted_vs_improvised
 results/old_policy_28oct/  # IEMOCAP policy runs with the train/test window mismatch described in Sec. III-F (superseded)
 paper/                  # main.tex, references.bib, figures/, make_figures.py, cover_letter.tex, main.pdf
 ```
 
-**To be added from Google Drive before release** (they exist, see the notebook's `results/` folder): the MELD per-seed CSVs (`*_meld.csv`, `*_meld_pooled.npz`), `table_perclass_iemocap.csv`, `confusion_k0/k8_iemocap.csv`, the `*_pooled.npz` prediction files, `results/text_only_pilot/` (8 Oct text-only run), and the cached embeddings `cache/*.npy` (deposit on Zenodo; ~2 GB).
+**Not in this repository** (size): the `*_pooled.npz` per-utterance prediction files (~45 MB, used by `scripts/quartile_seed_ci.py` and `scripts/scripted_vs_improvised.py`) and the cached embeddings `cache/*.npy` (~4 GB). Both will be deposited with the archived release; the notebook regenerates them.
+
+`results/table_VI.csv` reports `n = 8110` for IEMOCAP: that is the pooled row count (1,622 test utterances x 5 seeds) over which the calibration and selective-prediction columns are computed; the disagreement correlations in the paper are computed once on the 1,622 utterances (Section V-F).
 
 ## Reproducing
 
